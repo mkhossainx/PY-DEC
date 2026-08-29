@@ -1,0 +1,350 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+PY DEC - Multi-layer Python Decoder (marshal / zlib / base64)
+Powered by BIZ FACTORY  |  Telegram: @bizft
+"""
+
+import os
+import sys
+import base64
+import zlib
+import marshal
+import bz2
+import lzma
+import pickle
+import dis
+import traceback
+
+# ───────────────────────── colours ─────────────────────────
+R = "\033[91m"   # red
+G = "\033[92m"   # green
+Y = "\033[93m"   # yellow
+B = "\033[94m"   # blue
+M = "\033[95m"   # magenta
+C = "\033[96m"   # cyan
+W = "\033[97m"   # white
+BOLD = "\033[1m"
+DIM = "\033[2m"
+UND = "\033[4m"
+RST = "\033[0m"
+
+# ───────────────────────── banner ─────────────────────────
+BANNER = f"""
+{C}{BOLD}
+ ██████ ██ ▄█▀    ██████  ██░ ██  ▒█████   ██████  ██░ ██
+██    ██ ██░     ▒██    ▒ ▓██░ ██▒▒██▒  ██▒▒██    ▒ ▓██░ ██▒
+░ ▓██▄   ▓█      ░ ▓██▄   ▒██▀▀██░▒██░  ██▒░ ▓██▄   ▒██▀▀██░
+ ▒████   ▓█▒      ▒████   ░▓█ ░██ ▒██   ██░ ▒████   ░▓█ ░██
+ ▒██▒   ▒▒░  ██  ▒██▒   ▒▒██░ ██▒░ ████▓▒░▒██▒   ▒▒██░ ██▒
+ ▒ ░░   ░ ░  ▒   ▒ ░   ▒ ░ ▓██▒░ ▒░▒░▒░ ▒ ░   ▒ ░ ▓██▒
+   ░    ░ ░  ░       ░ ░    ▒ ░ ░ ░ ▒ ▒░ ░     ░ ░    ▒ ░
+{RST}
+{M}{BOLD}        ▸ P Y   D E C ◂{RST}
+{DIM}        Multi-Layer Python Decoder{RST}
+{Y}        ⚡ Powered by BIZ FACTORY{RST}
+{G}        📱 Telegram: @bizft{RST}
+{DIM}        {'─'*44}{RST}
+"""
+
+def line(c=DIM, ch="─", n=46):
+    print(f"{c}{ch*n}{RST}")
+
+def banner():
+    os.system("clear" if os.name != "nt" else "cls")
+    print(BANNER)
+
+# ───────────────────────── decoding engine ─────────────────────────
+
+def _as_text(data):
+    """Return (raw_bytes, text_or_empty)."""
+    if isinstance(data, bytes):
+        try:
+            return data, data.decode("utf-8", "ignore")
+        except Exception:
+            return data, ""
+    if isinstance(data, str):
+        return data.encode("utf-8", "ignore"), data
+    return bytes(data), ""
+
+def _extract_blob(text):
+    """
+    Extract the payload bytes-literal from source.
+    Looks for b'...' / b\"...\" literals and picks the LONGEST one
+    (the actual payload), so words like zlib' don't fool the splitter.
+    """
+    import re
+    candidates = []
+    for q in ("'", '"'):
+        # match b'...non-quote-run...'  (handles typical base64/zlib blobs)
+        for m in re.finditer(r'b' + re.escape(q) + r'([^' + re.escape(q) + r']+)' + re.escape(q), text):
+            candidates.append(m.group(1))
+    if not candidates:
+        # maybe the whole text IS just the blob (no b'' wrapper)
+        stripped = text.strip()
+        if stripped and len(stripped) > 20:
+            return stripped
+        return None
+    return max(candidates, key=len)
+
+def decode_layer(data):
+    """
+    Try every common obfuscation combination on one layer.
+    Returns (decoded, method_label) or None if nothing worked.
+    """
+    raw, text = _as_text(data)
+    candidates = []
+
+    # ── 1. source-embedded b'…' blob, reversed, b64, zlib (original pattern) ──
+    blob = _extract_blob(text)
+    if blob:
+        candidates.append(("b64-rev + zlib", lambda b=blob: zlib.decompress(base64.b64decode(b[::-1]))))
+        candidates.append(("b64 + zlib (blob)", lambda b=blob: zlib.decompress(base64.b64decode(b))))
+        candidates.append(("b64 + marshal (blob)", lambda b=blob: marshal.loads(base64.b64decode(b))))
+        candidates.append(("b64-rev + zlib + marshal", lambda b=blob: marshal.loads(zlib.decompress(base64.b64decode(b[::-1])))))
+
+    # ── 2. raw-bytes strategies (work on the full payload) ──
+    candidates += [
+        ("b64 + zlib",            lambda: zlib.decompress(base64.b64decode(raw))),
+        ("b64-rev + zlib",        lambda: zlib.decompress(base64.b64decode(raw[::-1]))),
+        ("b64 + marshal",         lambda: marshal.loads(base64.b64decode(raw))),
+        ("b64-rev + marshal",     lambda: marshal.loads(base64.b64decode(raw[::-1]))),
+        ("b64 + zlib + marshal",  lambda: marshal.loads(zlib.decompress(base64.b64decode(raw)))),
+        ("b64-rev + zlib + marshal", lambda: marshal.loads(zlib.decompress(base64.b64decode(raw[::-1])))),
+        ("zlib + marshal",        lambda: marshal.loads(zlib.decompress(raw))),
+        ("zlib",                  lambda: zlib.decompress(raw)),
+        ("marshal",               lambda: marshal.loads(raw)),
+        ("b64 + bz2",             lambda: bz2.decompress(base64.b64decode(raw))),
+        ("b64 + lzma",            lambda: lzma.decompress(base64.b64decode(raw))),
+        ("b64 + pickle",          lambda: pickle.loads(base64.b64decode(raw))),
+        ("bz2",                   lambda: bz2.decompress(raw)),
+        ("lzma",                  lambda: lzma.decompress(raw)),
+    ]
+
+    for label, fn in candidates:
+        try:
+            return fn(), label
+        except Exception:
+            continue
+    return None
+
+# ───────────────────────── main loop ─────────────────────────
+
+def ask(prompt, default=None):
+    if default is not None:
+        s = input(f"{C}{prompt}{RST} {DIM}[{default}]{RST}: ").strip()
+        return s or default
+    return input(f"{C}{prompt}{RST}: ").strip()
+
+def decode_file(path, out_path, max_layers=200):
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except Exception as e:
+        print(f"\n{R}✘ Cannot read file: {e}{RST}")
+        return False
+
+    print()
+    line(G)
+    print(f"{G}{BOLD}  ⟳  Decoding : {RST}{os.path.basename(path)}")
+    print(f"{G}{BOLD}  ⚙  Output   : {RST}{out_path}")
+    print(f"{G}{BOLD}  ∞  Max layers: {RST}{max_layers}")
+    line(G)
+    print()
+
+    current = data
+    layers_done = 0
+
+    for i in range(max_layers):
+        result = decode_layer(current)
+        if result is None:
+            break
+        decoded, method = result
+        layers_done = i + 1
+        bar_len = 30
+        prog = int((layers_done / max_layers) * bar_len) if max_layers else bar_len
+        bar = "█" * prog + "░" * (bar_len - prog)
+        print(f"  {Y}Layer {layers_done:>3}{RST} │ {M}{bar}{RST} │ {G}{method}{RST}")
+
+        current = decoded
+
+        # A marshal-loaded code object is almost always the final layer.
+        if isinstance(current, types_code):
+            break
+
+        # Plain text with no byte-literals / encoding markers = final source.
+        if isinstance(current, (bytes, bytearray)):
+            try:
+                txt = current.decode("utf-8")
+                if "b'" not in txt and 'b"' not in txt and not _looks_encoded(txt):
+                    break
+            except Exception:
+                pass
+        elif isinstance(current, str):
+            if "b'" not in current and 'b"' not in current and not _looks_encoded(current):
+                break
+
+    if layers_done == 0:
+        print(f"\n{R}✘ No decodable layers found.{RST}")
+        print(f"{DIM}  The file may not be obfuscated, or uses an unknown pattern.{RST}")
+        return False
+
+    print()
+    line(G)
+    print(f"{G}{BOLD}  ✔  Decoded {layers_done} layer(s){RST}")
+
+    # ── finalise output ──
+    final = current
+    is_code_obj = isinstance(final, types_code)
+
+    if is_code_obj:
+        # disassemble / dump code object
+        try:
+            import io
+            buf = io.StringIO()
+            dis.dis(final, file=buf)
+            with open(out_path, "w", encoding="utf-8") as f:
+                f.write(f"# Decoded code object — {layers_done} layer(s)\n")
+                f.write("# Disassembly below\n")
+                f.write("# Powered by BIZ FACTORY | @bizft\n\n")
+                f.write(buf.getvalue())
+            print(f"{G}  ⤷ Code object disassembled → {out_path}{RST}")
+        except Exception as e:
+            print(f"{R}  ✘ Could not disassemble: {e}{RST}")
+    else:
+        if isinstance(final, bytes):
+            try:
+                final = final.decode("utf-8")
+            except Exception:
+                try:
+                    final = final.decode("latin-1")
+                except Exception:
+                    final = repr(final)
+        try:
+            with open(out_path, "w", encoding="utf-8") as f:
+                f.write(final if isinstance(final, str) else str(final))
+            print(f"{G}  ⤷ Source saved → {out_path}{RST}")
+        except Exception as e:
+            print(f"{R}  ✘ Could not write output: {e}{RST}")
+
+    size = os.path.getsize(out_path) if os.path.exists(out_path) else 0
+    print(f"{DIM}  Size: {size:,} bytes{RST}")
+    line(G)
+    return True
+
+# types.CodeType alias (works on all Python versions)
+try:
+    import types as _types
+    types_code = _types.CodeType
+except Exception:
+    types_code = type(compile("1", "<x>", "eval"))
+
+def _looks_encoded(text):
+    """Heuristic: does this still look like an encoded blob?"""
+    if not text:
+        return False
+    stripped = text.strip()
+    if not stripped:
+        return False
+    # mostly printable base64-ish chars and long → probably still encoded
+    if len(stripped) > 80:
+        import re
+        non_b64 = re.sub(r'[A-Za-z0-9+/=\s]', '', stripped)
+        if len(non_b64) / len(stripped) < 0.05:
+            return True
+    return False
+
+# ───────────────────────── menu ─────────────────────────
+
+def menu_decode():
+    path = ask(f"{BOLD}Enter encoded file path{RST}")
+    if not path:
+        print(f"{R}No path given.{RST}")
+        return
+    path = os.path.expanduser(path.strip().strip('"').strip("'"))
+    if not os.path.exists(path):
+        print(f"{R}✘ File not found: {path}{RST}")
+        return
+    default_out = os.path.join(os.path.dirname(os.path.abspath(path)), "decoded.py")
+    out_path = ask(f"{BOLD}Output file path{RST}", default_out)
+    out_path = os.path.expanduser(out_path.strip().strip('"').strip("'"))
+    try:
+        ml = int(ask(f"{BOLD}Max layers to try{RST}", "200"))
+    except Exception:
+        ml = 200
+    decode_file(path, out_path, ml)
+
+def main():
+    banner()
+    while True:
+        print()
+        line(C)
+        print(f"{C}{BOLD}  PY DEC  —  Main Menu{RST}")
+        line(C)
+        print(f"  {Y}1.{RST}  Decode a file")
+        print(f"  {Y}2.{RST}  Decode (paste payload inline)")
+        print(f"  {Y}3.{RST}  About / Credits")
+        print(f"  {Y}0.{RST}  Exit")
+        line(C)
+        choice = input(f"\n{G}{BOLD}▸ Choose{RST} ").strip()
+
+        if choice == "1":
+            menu_decode()
+        elif choice == "2":
+            banner_inline()
+        elif choice == "3":
+            about()
+        elif choice in ("0", "q", "Q", "exit"):
+            print(f"\n{M}  Goodbye! ⚡{RST}\n")
+            break
+        else:
+            print(f"{R}  Invalid choice.{RST}")
+
+def banner_inline():
+    """Decode pasted payload."""
+    print(f"\n{C}Paste your encoded payload (press Enter twice when done):{RST}")
+    lines = []
+    empty = 0
+    while True:
+        try:
+            ln = input()
+        except EOFError:
+            break
+        if ln == "":
+            empty += 1
+            if empty >= 2:
+                break
+        else:
+            empty = 0
+            lines.append(ln)
+    payload = "\n".join(lines)
+    if not payload.strip():
+        print(f"{R}Empty payload.{RST}")
+        return
+    out_path = ask(f"{BOLD}Output file path{RST}", "decoded_inline.py")
+    out_path = os.path.expanduser(out_path.strip().strip('"').strip("'"))
+    tmp = "/tmp/pydec_payload.tmp"
+    with open(tmp, "w") as f:
+        f.write(payload)
+    decode_file(tmp, out_path, 200)
+
+def about():
+    banner()
+    line(M)
+    print(f"{M}{BOLD}  PY DEC — Multi-Layer Python Decoder{RST}")
+    line(M)
+    print(f"  {C}Decodes obfuscated Python payloads that use any")
+    print(f"  combination of:{RST}")
+    print(f"    {G}• base64  • zlib  • marshal  • bz2  • lzma  • pickle{RST}")
+    print(f"  {C}Automatically detects and peels each layer.{RST}")
+    print()
+    print(f"  {Y}⚡ Powered by BIZ FACTORY{RST}")
+    print(f"  {G}📱 Telegram: @bizft{RST}")
+    line(M)
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        print(f"\n\n{R}  Interrupted.{RST}\n")
+        sys.exit(0)
